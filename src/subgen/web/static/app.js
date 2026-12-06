@@ -264,9 +264,15 @@ els.form.addEventListener("submit", async (e) => {
 
   try {
     const res = await fetch("/api/jobs", { method: "POST", body: formData });
-    const data = await res.json();
+    const rawText = await res.text();
+    let data = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      data = { detail: rawText || `服务器错误 (HTTP ${res.status})` };
+    }
     if (!res.ok) {
-      throw new Error(data.detail || "任务创建失败");
+      throw new Error(data.detail || `任务创建失败 (HTTP ${res.status})`);
     }
 
     state.currentJobId = data.job_id;

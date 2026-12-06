@@ -109,10 +109,10 @@ def _capture_mlx_whisper_progress(
         yield
         return
 
-    import mlx_whisper.transcribe as mlx_transcribe  # type: ignore[import-untyped]
+    import tqdm as tqdm_mod  # type: ignore[import-untyped]
 
     with _MLX_TQDM_LOCK:
-        original_tqdm = mlx_transcribe.tqdm.tqdm
+        original_tqdm = tqdm_mod.tqdm
         state = {"last_emit": 0.0, "last_pct": -1}
 
         class _MLXProgressTqdm(original_tqdm):  # type: ignore[misc,valid-type]
@@ -120,7 +120,8 @@ def _capture_mlx_whisper_progress(
                 self._subgen_unit = str(kwargs.get("unit", ""))
                 self._subgen_total = float(kwargs.get("total") or 0.0)
                 self._subgen_n = 0.0
-                kwargs["disable"] = True
+                if self._subgen_unit == "frames":
+                    kwargs["disable"] = True
                 super().__init__(*args, **kwargs)
 
             def update(self, n=1):
@@ -143,11 +144,11 @@ def _capture_mlx_whisper_progress(
                         )
                 return res
 
-        mlx_transcribe.tqdm.tqdm = _MLXProgressTqdm
+        tqdm_mod.tqdm = _MLXProgressTqdm
         try:
             yield
         finally:
-            mlx_transcribe.tqdm.tqdm = original_tqdm
+            tqdm_mod.tqdm = original_tqdm
 
 
 class ASRBackend(Protocol):

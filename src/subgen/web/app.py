@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import mimetypes
 import shutil
@@ -95,12 +96,30 @@ class SegmentsUpdatePayload(BaseModel):
     segments: list[SegmentUpdateItem]
 
 
+def _cleanup_stale_uploads(storage_root: Path, keep_job_ids: set[str] | None = None) -> None:
+    """Remove temporary uploaded media copies from old/inactive jobs so disk space never fills up."""
+    if not storage_root.exists():
+        return
+    keep = keep_job_ids or set()
+    for entry in storage_root.iterdir():
+        if not entry.is_dir() or entry.name in keep:
+            continue
+        for child in entry.iterdir():
+            if child.is_file() and child.suffix.lower() not in SUPPORTED_SUBTITLE_EXTENSIONS:
+                child.unlink(missing_ok=True)
+        # Remove directory if empty (or only macOS AppleDouble files left)
+        remaining = [p for p in entry.iterdir() if not p.name.startswith("._")]
+        if not remaining:
+            shutil.rmtree(entry, ignore_errors=True)
+
+
 def create_app(upload_root: Path | None = None) -> FastAPI:
     """Create and configure the FastAPI application."""
     configure_model_cache()
     app = FastAPI(title="SubGen Web UI", version=__version__)
     jobs: dict[str, JobRecord] = {}
     storage_root = upload_root or UPLOAD_ROOT
+    _cleanup_stale_uploads(storage_root)
 
     app.state.jobs = jobs
     app.state.upload_root = storage_root
@@ -169,12 +188,25 @@ def create_app(upload_root: Path | None = None) -> FastAPI:
         job_id = uuid.uuid4().hex[:12]
 
         if file is not None and file.filename:
+            # Prune uploaded media copies from finished/older jobs before saving a new upload.
+            active_ids = {jid for jid, rec in jobs.items() if rec.status in ("queued", "running")}
+            _cleanup_stale_uploads(storage_root, keep_job_ids=active_ids)
+
             job_dir = storage_root / job_id
             job_dir.mkdir(parents=True, exist_ok=True)
             safe_name = Path(file.filename).name
             dest = job_dir / safe_name
-            with dest.open("wb") as out_f:
-                shutil.copyfileobj(file.file, out_f)
+            try:
+                with dest.open("wb") as out_f:
+                    shutil.copyfileobj(file.file, out_f)
+            except OSError as exc:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                if exc.errno == errno.ENOSPC:
+                    raise HTTPException(
+                        status_code=507,
+                        detail="磁盘空间不足（No space left on device）。请清理磁盘空间，或改用「本地文件路径」模式（无需复制视频文件）。",
+                    ) from exc
+                raise HTTPException(status_code=500, detail=f"保存上传文件失败：{exc}") from exc
             input_path = dest
             display_name = safe_name
             output_srt = job_dir / f"{dest.stem}{'.bilingual.srt' if bilingual else '.zh.srt'}"

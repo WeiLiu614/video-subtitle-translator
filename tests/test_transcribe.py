@@ -94,27 +94,21 @@ def test_format_clock_and_whisper_progress_hooks():
     assert "Downloading Whisper model (whisper-large-v3-turbo)" in dl_events[-1][1]
     assert "(100%)" in dl_events[-1][1]
 
-    # Test MLX Whisper frame progress interception & restoration
+    # Test MLX Whisper frame progress interception & restoration via tqdm.tqdm
     mlx_events: list[tuple[float, str]] = []
-    fake_tqdm_mod = SimpleNamespace(tqdm=tqdm.tqdm)
-    fake_mlx_transcribe = SimpleNamespace(tqdm=fake_tqdm_mod)
-    fake_mlx_pkg = SimpleNamespace(transcribe=fake_mlx_transcribe)
+    original_tqdm = tqdm.tqdm
 
-    with patch.dict(
-        sys.modules,
-        {"mlx_whisper": fake_mlx_pkg, "mlx_whisper.transcribe": fake_mlx_transcribe},
+    with _capture_mlx_whisper_progress(
+        duration=120.0,
+        model_label="large-v3-turbo",
+        on_progress=lambda pct, msg: mlx_events.append((pct, msg)),
     ):
-        with _capture_mlx_whisper_progress(
-            duration=120.0,
-            model_label="large-v3-turbo",
-            on_progress=lambda pct, msg: mlx_events.append((pct, msg)),
-        ):
-            with fake_mlx_transcribe.tqdm.tqdm(total=12000, unit="frames", disable=False) as pbar:
-                pbar.update(6000)
-                pbar.update(6000)
+        with tqdm.tqdm(total=12000, unit="frames", disable=False) as pbar:
+            pbar.update(6000)
+            pbar.update(6000)
 
-        # Verify original tqdm.tqdm was restored cleanly
-        assert fake_mlx_transcribe.tqdm.tqdm is tqdm.tqdm
+    # Verify original tqdm.tqdm was restored cleanly
+    assert tqdm.tqdm is original_tqdm
 
     assert len(mlx_events) >= 1
     assert "Whisper (large-v3-turbo · MLX): 02:00 / 02:00 (100%)" in mlx_events[-1][1]

@@ -88,3 +88,26 @@ def test_job_lifecycle_edit_and_download(tmp_path: Path):
         assert dl_res.status_code == 200
         assert "嗨，你好！" in dl_res.text
         assert ".zh.srt" in dl_res.headers["content-disposition"]
+
+
+def test_upload_enospc_returns_json_507_and_cleans_up(tmp_path: Path):
+    import errno
+
+    app = create_app(upload_root=tmp_path)
+    client = TestClient(app)
+
+    def fail_enospc(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with patch("subgen.web.app.shutil.copyfileobj", side_effect=fail_enospc):
+        res = client.post(
+            "/api/jobs",
+            files={"file": ("big.mp4", b"fake-video-bytes", "video/mp4")},
+        )
+
+    assert res.status_code == 507
+    body = res.json()
+    assert "No space left on device" in body["detail"]
+    # Partial job directory was cleaned up
+    assert list(tmp_path.iterdir()) == []
+
