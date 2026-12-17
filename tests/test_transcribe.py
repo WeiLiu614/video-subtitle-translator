@@ -99,7 +99,7 @@ def test_format_clock_and_whisper_progress_hooks():
     original_tqdm = tqdm.tqdm
 
     with _capture_mlx_whisper_progress(
-        duration=120.0,
+        total_duration=120.0,
         model_label="large-v3-turbo",
         on_progress=lambda pct, msg: mlx_events.append((pct, msg)),
     ):
@@ -113,4 +113,74 @@ def test_format_clock_and_whisper_progress_hooks():
     assert len(mlx_events) >= 1
     assert "Whisper (large-v3-turbo · MLX): 02:00 / 02:00 (100%)" in mlx_events[-1][1]
     assert mlx_events[-1][0] == 98.0
+
+
+def test_mlx_backend_chunks_long_audio_and_clears_memory(tmp_path):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import numpy as np
+    import tqdm
+
+    from subgen.transcribe import MLXWhisperBackend
+
+    model_dir = tmp_path / "mlx_model"
+    model_dir.mkdir()
+    fake_wav = tmp_path / "long.wav"
+    fake_wav.write_bytes(b"unused")
+
+    # 75 seconds of audio with 30-second chunks -> 3 chunks: [0..30s], [30..60s], [60..75s]
+    fake_audio = np.zeros(75 * 16000, dtype=np.float32)
+    chunk_calls: list[dict] = []
+    clear_calls = 0
+
+    def fake_transcribe(chunk_audio, **kwargs):
+        chunk_idx = len(chunk_calls)
+        chunk_calls.append({"len": len(chunk_audio), "language": kwargs.get("language")})
+        with tqdm.tqdm(total=int(len(chunk_audio) / 160), unit="frames", disable=False) as pbar:
+            pbar.update(int(len(chunk_audio) / 160))
+        return {
+            "language": "en",
+            "segments": [
+                {
+                    "start": 1.0,
+                    "end": 3.0,
+                    "text": f"Chunk {chunk_idx}",
+                    "words": [{"word": f"Chunk{chunk_idx}", "start": 1.0, "end": 2.5}],
+                }
+            ],
+        }
+
+    def fake_clear():
+        nonlocal clear_calls
+        clear_calls += 1
+
+    progress_events: list[tuple[float, str]] = []
+    fake_mlx = SimpleNamespace(transcribe=fake_transcribe)
+    backend = MLXWhisperBackend(chunk_seconds=30.0)
+
+    with (
+        patch.dict(sys.modules, {"mlx_whisper": fake_mlx}),
+        patch("subgen.transcribe.load_wav_as_float32", return_value=fake_audio),
+        patch("subgen.transcribe._clear_mlx_memory", side_effect=fake_clear),
+        patch("subgen.transcribe._configure_mlx_memory_limit"),
+    ):
+        res = backend.transcribe(
+            fake_wav,
+            source_lang="auto",
+            model_name=str(model_dir),
+            on_progress=lambda pct, msg: progress_events.append((pct, msg)),
+        )
+
+    assert len(chunk_calls) == 3
+    assert [c["len"] for c in chunk_calls] == [30 * 16000, 30 * 16000, 15 * 16000]
+    # Chunk 0 auto-detected "en"; chunks 1 and 2 pinned language="en"
+    assert [c["language"] for c in chunk_calls] == [None, "en", "en"]
+    # Timestamps properly shifted by chunk offsets (0s, 30s, 60s)
+    assert [s.start for s in res.segments] == [1.0, 31.0, 61.0]
+    assert [s.words[0].start for s in res.segments] == [1.0, 31.0, 61.0]
+    assert clear_calls == 3
+    assert res.language == "en"
+    assert any("01:15 / 01:15 (100%)" in msg for _, msg in progress_events)
+
 

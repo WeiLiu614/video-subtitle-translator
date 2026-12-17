@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import gc
 import platform
 import re
 import threading
@@ -38,6 +39,35 @@ _JA_BREAK_PUNCT = set("。？！?!、，,")
 _EN_BREAK_PUNCT = set(".?!;:,")
 _EMPTY_PUNCT_RE = re.compile(r"^[\s\W_♪♫★☆・…ー\-]+$", re.UNICODE)
 _MLX_TQDM_LOCK = threading.Lock()
+_DEFAULT_MLX_CHUNK_SECONDS = 600.0  # 10-minute chunks keep MLX Metal memory bounded on 16 GB Macs
+_MLX_CACHE_LIMIT_BYTES = 512 * 1024 * 1024
+
+
+def _configure_mlx_memory_limit() -> None:
+    """Cap MLX's Metal allocator cache so long videos don't trigger macOS OOM (SIGKILL 137)."""
+    try:
+        import mlx.core as mx  # type: ignore[import-untyped]
+
+        if hasattr(mx, "set_cache_limit"):
+            mx.set_cache_limit(_MLX_CACHE_LIMIT_BYTES)
+        elif hasattr(mx, "metal") and hasattr(mx.metal, "set_cache_limit"):
+            mx.metal.set_cache_limit(_MLX_CACHE_LIMIT_BYTES)
+    except Exception:
+        pass
+
+
+def _clear_mlx_memory() -> None:
+    """Release MLX Metal cached buffers and trigger Python GC between audio chunks."""
+    gc.collect()
+    try:
+        import mlx.core as mx  # type: ignore[import-untyped]
+
+        if hasattr(mx, "clear_cache"):
+            mx.clear_cache()
+        elif hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
+            mx.metal.clear_cache()
+    except Exception:
+        pass
 
 
 def _format_clock(seconds: float) -> str:
@@ -100,9 +130,12 @@ def _make_hf_download_tqdm(repo_id: str, on_progress: ProgressCallback | None):
 
 @contextmanager
 def _capture_mlx_whisper_progress(
-    duration: float,
+    total_duration: float,
     model_label: str,
     on_progress: ProgressCallback | None,
+    *,
+    chunk_offset_sec: float = 0.0,
+    chunk_duration_sec: float | None = None,
 ) -> Iterator[None]:
     """Intercept mlx_whisper's internal tqdm frame progress bar to emit live transcription progress."""
     if on_progress is None:
@@ -128,19 +161,25 @@ def _capture_mlx_whisper_progress(
                 res = super().update(n)
                 self._subgen_n += float(n or 0.0)
                 if self._subgen_unit == "frames" and self._subgen_total > 0:
-                    ratio = min(1.0, max(0.0, self._subgen_n / self._subgen_total))
-                    pct_int = int(ratio * 100)
+                    chunk_ratio = min(1.0, max(0.0, self._subgen_n / self._subgen_total))
+                    cur_chunk_sec = (
+                        chunk_duration_sec
+                        if chunk_duration_sec is not None and chunk_duration_sec > 0
+                        else (total_duration if total_duration > 0 else self._subgen_total / 100.0)
+                    )
+                    overall_total = total_duration if total_duration > 0 else cur_chunk_sec
+                    done_sec = min(overall_total, chunk_offset_sec + chunk_ratio * cur_chunk_sec)
+                    overall_ratio = min(1.0, max(0.0, done_sec / overall_total)) if overall_total > 0 else chunk_ratio
+                    pct_int = int(overall_ratio * 100)
                     now = time.monotonic()
-                    if pct_int != state["last_pct"] and (now - state["last_emit"] >= 0.2 or pct_int >= 100):
+                    if pct_int != state["last_pct"] and (now - state["last_emit"] >= 0.2 or chunk_ratio >= 1.0):
                         state["last_emit"] = now
                         state["last_pct"] = pct_int
-                        total_sec = duration if duration > 0 else self._subgen_total / 100.0
-                        done_sec = ratio * total_sec
                         # Map Whisper decoding 0..100% into ASR 15..98%.
-                        asr_pct = min(98.0, 15.0 + ratio * 83.0)
+                        asr_pct = min(98.0, 15.0 + overall_ratio * 83.0)
                         on_progress(
                             asr_pct,
-                            f"Whisper ({model_label} · MLX): {_format_clock(done_sec)} / {_format_clock(total_sec)} ({pct_int}%)",
+                            f"Whisper ({model_label} · MLX): {_format_clock(done_sec)} / {_format_clock(overall_total)} ({pct_int}%)",
                         )
                 return res
 
@@ -195,9 +234,12 @@ def create_asr_backend(
 
 
 class MLXWhisperBackend:
-    """Local Whisper transcription accelerated on Apple Silicon via MLX."""
+    """Local Whisper transcription accelerated on Apple Silicon via MLX with memory-safe chunking."""
 
     name = "mlx"
+
+    def __init__(self, chunk_seconds: float = _DEFAULT_MLX_CHUNK_SECONDS) -> None:
+        self.chunk_seconds = max(30.0, float(chunk_seconds))
 
     def transcribe(
         self,
@@ -208,6 +250,8 @@ class MLXWhisperBackend:
     ) -> TranscriptionResult:
         cache_root = configure_model_cache()
         import mlx_whisper  # type: ignore[import-untyped]
+
+        _configure_mlx_memory_limit()
 
         resolved_model = "large-v3-turbo" if model_name == "auto" else model_name
         repo_id = resolve_mlx_model_repo(resolved_model)
@@ -230,16 +274,10 @@ class MLXWhisperBackend:
             model_target = str(snapshot_download(**dl_kwargs))
 
         audio = load_wav_as_float32(wav_path)
-        duration = float(len(audio)) / 16000.0 if len(audio) > 0 else 0.0
-
-        kwargs: dict = {
-            "path_or_hf_repo": model_target,
-            "word_timestamps": True,
-            "condition_on_previous_text": False,
-            "verbose": False,
-        }
-        if source_lang != "auto":
-            kwargs["language"] = source_lang
+        sample_rate = 16000
+        total_samples = len(audio)
+        duration = float(total_samples) / sample_rate if total_samples > 0 else 0.0
+        chunk_samples = int(self.chunk_seconds * sample_rate)
 
         if on_progress:
             on_progress(
@@ -247,40 +285,73 @@ class MLXWhisperBackend:
                 f"Whisper ({resolved_model} · MLX): 00:00 / {_format_clock(duration)} (0%)",
             )
 
-        with _capture_mlx_whisper_progress(duration, resolved_model, on_progress):
-            result = mlx_whisper.transcribe(audio, **kwargs)
-        detected_lang = str(result.get("language") or (source_lang if source_lang != "auto" else "en"))
-        raw_segments = result.get("segments") or []
-
+        detected_lang: str | None = None if source_lang == "auto" else source_lang
         segments: list[SubtitleSegment] = []
-        for idx, seg in enumerate(raw_segments, start=1):
-            text = str(seg.get("text", "")).strip()
-            if not text:
-                continue
-            words = [
-                WordTimestamp(
-                    word=str(w.get("word", "")),
-                    start=float(w.get("start", seg.get("start", 0.0))),
-                    end=float(w.get("end", seg.get("end", 0.0))),
-                )
-                for w in (seg.get("words") or [])
-                if str(w.get("word", "")).strip()
-            ]
-            segments.append(
-                SubtitleSegment(
-                    index=idx,
-                    start=float(seg.get("start", 0.0)),
-                    end=float(seg.get("end", 0.0)),
-                    source_text=text,
-                    words=words,
-                )
-            )
 
+        # Process long audio in bounded chunks (default 10 min) and flush MLX Metal cache between chunks.
+        chunk_starts = list(range(0, max(1, total_samples), chunk_samples)) if total_samples > 0 else [0]
+        for start_sample in chunk_starts:
+            end_sample = min(total_samples, start_sample + chunk_samples)
+            chunk_audio = audio[start_sample:end_sample]
+            offset_sec = float(start_sample) / sample_rate
+            chunk_dur = float(len(chunk_audio)) / sample_rate
+
+            kwargs: dict = {
+                "path_or_hf_repo": model_target,
+                "word_timestamps": True,
+                "condition_on_previous_text": False,
+                "verbose": False,
+            }
+            if detected_lang is not None:
+                kwargs["language"] = detected_lang
+
+            with _capture_mlx_whisper_progress(
+                duration,
+                resolved_model,
+                on_progress,
+                chunk_offset_sec=offset_sec,
+                chunk_duration_sec=chunk_dur,
+            ):
+                result = mlx_whisper.transcribe(chunk_audio, **kwargs)
+
+            if detected_lang is None:
+                detected_lang = str(result.get("language") or "en")
+
+            for seg in (result.get("segments") or []):
+                text = str(seg.get("text", "")).strip()
+                if not text:
+                    continue
+                seg_start = float(seg.get("start", 0.0)) + offset_sec
+                seg_end = float(seg.get("end", 0.0)) + offset_sec
+                words = [
+                    WordTimestamp(
+                        word=str(w.get("word", "")),
+                        start=float(w.get("start", seg.get("start", 0.0))) + offset_sec,
+                        end=float(w.get("end", seg.get("end", 0.0))) + offset_sec,
+                    )
+                    for w in (seg.get("words") or [])
+                    if str(w.get("word", "")).strip()
+                ]
+                segments.append(
+                    SubtitleSegment(
+                        index=len(segments) + 1,
+                        start=seg_start,
+                        end=seg_end,
+                        source_text=text,
+                        words=words,
+                    )
+                )
+
+            del result
+            del chunk_audio
+            _clear_mlx_memory()
+
+        final_lang = detected_lang or "en"
         if on_progress:
-            on_progress(100.0, f"Transcription complete ({len(segments)} raw segments, lang={detected_lang})")
+            on_progress(100.0, f"Transcription complete ({len(segments)} raw segments, lang={final_lang})")
 
         return TranscriptionResult(
-            language=detected_lang,
+            language=final_lang,
             segments=segments,
             duration=duration,
         )
