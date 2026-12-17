@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SubGen · 中文字幕生成器</title>
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css?v=3" />
 </head>
 <body>
   <header class="topbar">
@@ -24,13 +24,34 @@
     <!-- Step 1: Input & Settings -->
     <section id="setup-card" class="card">
       <div class="input-mode-tabs">
-        <button type="button" class="tab active" data-mode="upload">拖拽 / 上传文件</button>
-        <button type="button" class="tab" data-mode="local">本地文件路径（推荐大视频）</button>
+        <button type="button" class="tab active" data-mode="local">📂 选择本地文件（推荐 · 零复制）</button>
+        <button type="button" class="tab" data-mode="upload">拖拽 / 上传文件</button>
       </div>
 
       <form id="job-form">
+        <!-- Local File Picker Mode -->
+        <div id="panel-local" class="mode-panel active">
+          <input id="local-path" type="hidden" value="" />
+          <div class="local-picker-box">
+            <div class="dropzone-icon">📂</div>
+            <p class="dropzone-title">直接选取电脑或外接硬盘上的视频 / 音频 / .srt</p>
+            <p class="dropzone-hint">不复制大文件、不占额外空间 · 生成的 .zh.srt 直接保存在原视频同目录</p>
+            <div class="picker-btn-row">
+              <button id="btn-pick-native" type="button" class="btn primary">🖥️ 打开系统文件选择器</button>
+              <button id="btn-browse-fs" type="button" class="btn secondary">🗂️ 在网页中浏览文件夹</button>
+            </div>
+            <div id="selected-local-card" class="selected-local-card hidden">
+              <div class="selected-local-info">
+                <strong id="selected-local-name"></strong>
+                <span id="selected-local-path" class="selected-local-path"></span>
+              </div>
+              <button id="btn-clear-local" type="button" class="btn ghost btn-sm">清除</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Upload Mode -->
-        <div id="panel-upload" class="mode-panel active">
+        <div id="panel-upload" class="mode-panel">
           <div id="dropzone" class="dropzone" tabindex="0">
             <input id="file-input" type="file" accept="video/*,audio/*,.mkv,.ts,.srt" hidden />
             <div class="dropzone-icon">🎬</div>
@@ -38,15 +59,6 @@
             <p class="dropzone-hint">支持 MP4 / MKV / MOV / MP3 / WAV / SRT · 点击选择文件</p>
             <div id="selected-file" class="selected-file hidden"></div>
           </div>
-        </div>
-
-        <!-- Local Path Mode -->
-        <div id="panel-local" class="mode-panel">
-          <label class="field">
-            <span>本地文件绝对路径</span>
-            <input id="local-path" type="text" placeholder="/Users/you/Movies/episode01.mp4" />
-            <small>无需通过浏览器上传大文件，生成的 .zh.srt 将直接保存在原视频同目录。</small>
-          </label>
         </div>
 
         <!-- Settings Grid -->
@@ -215,6 +227,29 @@
     </section>
   </main>
 
-  <script src="/static/app.js"></script>
+  <!-- In-page Local File Browser Modal -->
+  <div id="fs-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="fs-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h3 id="fs-modal-title">浏览本地文件</h3>
+          <p id="fs-current-path" class="muted mono-path"></p>
+        </div>
+        <button id="fs-close-btn" type="button" class="btn ghost btn-sm">✕ 关闭</button>
+      </div>
+
+      <div id="fs-roots" class="fs-roots"></div>
+
+      <div class="fs-toolbar">
+        <button id="fs-up-btn" type="button" class="btn secondary btn-sm">⬆ 上一级</button>
+        <input id="fs-filter" type="search" placeholder="筛选当前目录中的文件夹或视频…" />
+      </div>
+
+      <div id="fs-list" class="fs-list"></div>
+      <div id="fs-error" class="error-text" style="padding: 8px 16px;"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=3"></script>
 </body>
 </html>

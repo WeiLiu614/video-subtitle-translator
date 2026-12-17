@@ -1,6 +1,10 @@
 const state = {
-  inputMode: "upload",
+  inputMode: "local",
   selectedFile: null,
+  selectedLocalFile: null,
+  fsCurrentPath: "",
+  fsParentPath: null,
+  fsEntries: [],
   currentJobId: null,
   segments: [],
   mediaAvailable: false,
@@ -18,6 +22,20 @@ const els = {
   fileInput: document.getElementById("file-input"),
   selectedFile: document.getElementById("selected-file"),
   localPath: document.getElementById("local-path"),
+  btnPickNative: document.getElementById("btn-pick-native"),
+  btnBrowseFs: document.getElementById("btn-browse-fs"),
+  selectedLocalCard: document.getElementById("selected-local-card"),
+  selectedLocalName: document.getElementById("selected-local-name"),
+  selectedLocalPath: document.getElementById("selected-local-path"),
+  btnClearLocal: document.getElementById("btn-clear-local"),
+  fsModal: document.getElementById("fs-modal"),
+  fsCurrentPath: document.getElementById("fs-current-path"),
+  fsRoots: document.getElementById("fs-roots"),
+  fsUpBtn: document.getElementById("fs-up-btn"),
+  fsFilter: document.getElementById("fs-filter"),
+  fsList: document.getElementById("fs-list"),
+  fsError: document.getElementById("fs-error"),
+  fsCloseBtn: document.getElementById("fs-close-btn"),
   form: document.getElementById("job-form"),
   startBtn: document.getElementById("start-btn"),
   formError: document.getElementById("form-error"),
@@ -151,6 +169,160 @@ els.tabs.forEach((tab) => {
   });
 });
 
+function fmtBytes(bytes) {
+  if (bytes == null) return "";
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+function setSelectedLocalFile(info) {
+  state.selectedLocalFile = info;
+  if (!info || !info.path) {
+    els.localPath.value = "";
+    els.selectedLocalCard.classList.add("hidden");
+    return;
+  }
+  els.localPath.value = info.path;
+  const sizeLabel = info.size != null ? ` (${fmtBytes(info.size)})` : "";
+  els.selectedLocalName.textContent = `${info.name || info.path}${sizeLabel}`;
+  els.selectedLocalPath.textContent = info.path;
+  els.selectedLocalCard.classList.remove("hidden");
+  els.formError.textContent = "";
+}
+
+els.btnClearLocal.addEventListener("click", () => setSelectedLocalFile(null));
+
+els.btnPickNative.addEventListener("click", async () => {
+  const originalText = els.btnPickNative.textContent;
+  els.btnPickNative.disabled = true;
+  els.btnPickNative.textContent = "正在打开系统文件选择器…";
+  els.formError.textContent = "";
+  try {
+    const res = await fetch("/api/pick-file", { method: "POST" });
+    const raw = await res.text();
+    const data = raw ? JSON.parse(raw) : {};
+    if (!res.ok) {
+      throw new Error(data.detail || "无法打开系统文件选择器");
+    }
+    if (!data.cancelled && data.path) {
+      setSelectedLocalFile({ path: data.path, name: data.name, size: data.size });
+    }
+  } catch (err) {
+    els.formError.textContent = `${err.message}（可使用「在网页中浏览文件夹」）`;
+  } finally {
+    els.btnPickNative.disabled = false;
+    els.btnPickNative.textContent = originalText;
+  }
+});
+
+async function loadFsRoots() {
+  try {
+    const res = await fetch("/api/fs/roots");
+    const data = await res.json();
+    els.fsRoots.innerHTML = "";
+    for (const root of data.roots || []) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "fs-root-chip";
+      btn.textContent = root.label;
+      btn.title = root.path;
+      btn.addEventListener("click", () => loadFsDir(root.path));
+      els.fsRoots.appendChild(btn);
+    }
+  } catch {
+    els.fsRoots.innerHTML = "";
+  }
+}
+
+function renderFsEntries(filter = "") {
+  const q = filter.trim().toLowerCase();
+  const list = q
+    ? state.fsEntries.filter((item) => item.name.toLowerCase().includes(q))
+    : state.fsEntries;
+
+  els.fsList.innerHTML = "";
+  if (list.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted";
+    empty.style.padding = "20px";
+    empty.style.textAlign = "center";
+    empty.textContent = "该目录下没有可选择的视频、音频或 .srt 文件";
+    els.fsList.appendChild(empty);
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const entry of list) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "fs-entry";
+
+    const nameWrap = document.createElement("span");
+    nameWrap.className = "fs-entry-name";
+    nameWrap.textContent = `${entry.is_dir ? "📁" : "🎬"} ${entry.name}`;
+
+    const sizeSpan = document.createElement("span");
+    sizeSpan.className = "fs-entry-size";
+    sizeSpan.textContent = entry.is_dir ? "文件夹" : fmtBytes(entry.size);
+
+    btn.append(nameWrap, sizeSpan);
+    btn.addEventListener("click", () => {
+      if (entry.is_dir) {
+        loadFsDir(entry.path);
+      } else {
+        setSelectedLocalFile({ path: entry.path, name: entry.name, size: entry.size });
+        closeFsModal();
+      }
+    });
+    frag.appendChild(btn);
+  }
+  els.fsList.appendChild(frag);
+}
+
+async function loadFsDir(dirPath = "") {
+  els.fsError.textContent = "";
+  els.fsFilter.value = "";
+  els.fsList.innerHTML = `<div class="muted" style="padding:16px;">加载目录中…</div>`;
+  try {
+    const query = dirPath ? `?path=${encodeURIComponent(dirPath)}` : "";
+    const res = await fetch(`/api/fs/list${query}`);
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || "无法读取目录");
+    }
+    state.fsCurrentPath = data.current_path;
+    state.fsParentPath = data.parent_path;
+    state.fsEntries = data.entries || [];
+    els.fsCurrentPath.textContent = data.current_path;
+    els.fsUpBtn.disabled = !data.parent_path;
+    renderFsEntries();
+  } catch (err) {
+    els.fsList.innerHTML = "";
+    els.fsError.textContent = err.message;
+  }
+}
+
+function closeFsModal() {
+  els.fsModal.classList.add("hidden");
+}
+
+els.btnBrowseFs.addEventListener("click", async () => {
+  els.fsModal.classList.remove("hidden");
+  await loadFsRoots();
+  await loadFsDir(state.fsCurrentPath || "");
+});
+
+els.fsCloseBtn.addEventListener("click", closeFsModal);
+els.fsModal.addEventListener("click", (e) => {
+  if (e.target === els.fsModal) closeFsModal();
+});
+els.fsUpBtn.addEventListener("click", () => {
+  if (state.fsParentPath) loadFsDir(state.fsParentPath);
+});
+els.fsFilter.addEventListener("input", (e) => renderFsEntries(e.target.value));
+
 // Drag and drop
 function selectFile(file) {
   if (!file) return;
@@ -233,7 +405,7 @@ els.form.addEventListener("submit", async (e) => {
   } else {
     const lp = els.localPath.value.trim();
     if (!lp) {
-      els.formError.textContent = "请输入本地文件的绝对路径。";
+      els.formError.textContent = "请先点击「打开系统文件选择器」或「在网页中浏览文件夹」选取本地文件。";
       return;
     }
     formData.append("local_path", lp);

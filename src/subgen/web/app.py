@@ -6,7 +6,10 @@ import asyncio
 import errno
 import json
 import mimetypes
+import os
+import platform
 import shutil
+import subprocess
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -24,7 +27,9 @@ from subgen.audio import FFmpegNotFoundError, find_ffmpeg
 from subgen.config import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_OPENAI_MODEL,
+    SUPPORTED_AUDIO_EXTENSIONS,
     SUPPORTED_SUBTITLE_EXTENSIONS,
+    SUPPORTED_VIDEO_EXTENSIONS,
     WHISPER_MODEL_CHOICES,
     configure_model_cache,
     get_model_cache_dir,
@@ -37,6 +42,164 @@ from subgen.srt import render_srt, render_vtt, write_srt
 
 STATIC_DIR = Path(__file__).parent / "static"
 UPLOAD_ROOT = Path.cwd() / ".subgen_uploads"
+SUPPORTED_PICKER_EXTENSIONS = (
+    SUPPORTED_VIDEO_EXTENSIONS | SUPPORTED_AUDIO_EXTENSIONS | SUPPORTED_SUBTITLE_EXTENSIONS
+)
+
+
+def _open_native_file_dialog(initial_dir: str | None = None) -> str | None:
+    """Open the host OS native file chooser dialog and return the chosen absolute path, or None if cancelled."""
+    system = platform.system()
+
+    if system == "Darwin":
+        prompt = "选择视频、音频或 .srt 字幕文件"
+        loc_clause = ""
+        if initial_dir:
+            p = Path(initial_dir).expanduser()
+            if p.is_dir():
+                escaped = str(p).replace("\\", "\\\\").replace('"', '\\"')
+                loc_clause = f' default location POSIX file "{escaped}"'
+        script = f'activate\nPOSIX path of (choose file with prompt "{prompt}"{loc_clause})'
+        proc = subprocess.run(
+            ["osascript", "-e", script],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if proc.returncode == 0:
+            chosen = proc.stdout.strip()
+            return chosen or None
+        if "-128" in proc.stderr or "User canceled" in proc.stderr:
+            return None
+        raise RuntimeError(proc.stderr.strip() or "Failed to open macOS Finder file dialog.")
+
+    if system == "Windows":
+        powershell = shutil.which("powershell") or shutil.which("pwsh")
+        if not powershell:
+            raise RuntimeError("PowerShell is not available to open the Windows file picker.")
+        exts = ";".join(f"*{ext}" for ext in sorted(SUPPORTED_PICKER_EXTENSIONS))
+        init_ps = ""
+        if initial_dir:
+            p = Path(initial_dir).expanduser()
+            if p.is_dir():
+                escaped = str(p).replace("'", "''")
+                init_ps = f"$dlg.InitialDirectory = '{escaped}';"
+        ps_script = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;"
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "$dlg = New-Object System.Windows.Forms.OpenFileDialog;"
+            "$dlg.Title = '选择视频、音频或 .srt 字幕文件';"
+            f"$dlg.Filter = 'Media & Subtitles ({exts})|{exts}|All Files (*.*)|*.*';"
+            f"{init_ps}"
+            "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.FileName }"
+        )
+        proc = subprocess.run(
+            [powershell, "-NoProfile", "-STA", "-Command", ps_script],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if proc.returncode == 0:
+            chosen = proc.stdout.strip()
+            return chosen or None
+        raise RuntimeError(proc.stderr.strip() or "Failed to open Windows file dialog.")
+
+    # Linux / other desktop OS fallbacks
+    if shutil.which("zenity"):
+        proc = subprocess.run(
+            ["zenity", "--file-selection", "--title=选择视频、音频或 .srt 字幕文件"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else None
+
+    if shutil.which("kdialog"):
+        proc = subprocess.run(
+            ["kdialog", "--getopenfilename", initial_dir or str(Path.home())],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else None
+
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        chosen = filedialog.askopenfilename(
+            title="选择视频、音频或 .srt 字幕文件",
+            initialdir=initial_dir or str(Path.home()),
+        )
+        root.destroy()
+        return chosen or None
+    except Exception as exc:
+        raise RuntimeError(f"Native file picker is unavailable on this system: {exc}") from exc
+
+
+def _list_fs_roots() -> list[dict[str, str]]:
+    """Return quick-access local directories for the built-in Web file browser."""
+    roots: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def add(label: str, path: Path) -> None:
+        try:
+            resolved = path.expanduser().resolve()
+            key = str(resolved)
+            if key not in seen and resolved.exists() and resolved.is_dir():
+                seen.add(key)
+                roots.append({"label": label, "path": key})
+        except OSError:
+            return
+
+    home = Path.home()
+    add("当前工作目录", Path.cwd())
+    if platform.system() == "Darwin":
+        volumes = Path("/Volumes")
+        try:
+            if volumes.is_dir():
+                for vol in sorted(volumes.iterdir(), key=lambda p: p.name.lower()):
+                    try:
+                        if vol.is_dir() and not vol.name.startswith("."):
+                            add(f"磁盘: {vol.name}", vol)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+    elif platform.system() == "Windows":
+        for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+            drive = Path(f"{letter}:\\")
+            try:
+                if drive.exists():
+                    add(f"磁盘 {letter}:", drive)
+            except OSError:
+                continue
+
+    add("主目录 (Home)", home)
+    for folder_name, label in (
+        ("Movies", "影片 (Movies)"),
+        ("Videos", "视频 (Videos)"),
+        ("Downloads", "下载 (Downloads)"),
+        ("Desktop", "桌面 (Desktop)"),
+    ):
+        add(label, home / folder_name)
+
+    return roots
 
 
 @dataclass
@@ -127,6 +290,13 @@ def create_app(upload_root: Path | None = None) -> FastAPI:
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+    @app.middleware("http")
+    async def no_cache_ui_assets(request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, max-age=0"
+        return response
+
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
         html_path = STATIC_DIR / "index.html"
@@ -167,6 +337,79 @@ def create_app(upload_root: Path | None = None) -> FastAPI:
                 "gemini": bool(settings.gemini_api_key),
                 "openai": bool(settings.openai_api_key),
             },
+        }
+
+    @app.post("/api/pick-file")
+    async def pick_local_file(initial_dir: str | None = Query(default=None)) -> dict[str, Any]:
+        try:
+            chosen = await asyncio.to_thread(_open_native_file_dialog, initial_dir)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+        if not chosen:
+            return {"cancelled": True, "path": None, "name": None, "size": None}
+
+        resolved = Path(chosen).expanduser().resolve()
+        if not resolved.exists() or not resolved.is_file():
+            raise HTTPException(status_code=400, detail=f"所选文件不存在：{resolved}")
+        return {
+            "cancelled": False,
+            "path": str(resolved),
+            "name": resolved.name,
+            "size": resolved.stat().st_size,
+        }
+
+    @app.get("/api/fs/roots")
+    def get_fs_roots() -> dict[str, Any]:
+        return {"roots": _list_fs_roots()}
+
+    @app.get("/api/fs/list")
+    def list_fs_directory(
+        path: str = Query(default=""),
+        show_all: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        target = Path(path).expanduser() if path.strip() else Path.cwd()
+        try:
+            resolved = target.resolve()
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"无效路径：{exc}") from exc
+
+        if not resolved.exists() or not resolved.is_dir():
+            raise HTTPException(status_code=400, detail=f"目录不存在：{resolved}")
+
+        dirs: list[dict[str, Any]] = []
+        files: list[dict[str, Any]] = []
+        try:
+            with os.scandir(resolved) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith(".") or name.startswith("._"):
+                        continue
+                    try:
+                        is_dir = entry.is_dir()
+                    except OSError:
+                        continue
+                    full_path = str(Path(entry.path))
+                    if is_dir:
+                        dirs.append({"name": name, "path": full_path, "is_dir": True, "size": None})
+                    else:
+                        ext = Path(name).suffix.lower()
+                        if show_all or ext in SUPPORTED_PICKER_EXTENSIONS:
+                            try:
+                                size = entry.stat().st_size
+                            except OSError:
+                                size = None
+                            files.append({"name": name, "path": full_path, "is_dir": False, "size": size})
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=f"无权限访问该目录：{resolved}") from exc
+
+        dirs.sort(key=lambda item: item["name"].lower())
+        files.sort(key=lambda item: item["name"].lower())
+        parent = str(resolved.parent) if resolved.parent != resolved else None
+        return {
+            "current_path": str(resolved),
+            "parent_path": parent,
+            "entries": dirs + files,
         }
 
     @app.post("/api/jobs")

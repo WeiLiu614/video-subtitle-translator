@@ -111,3 +111,45 @@ def test_upload_enospc_returns_json_507_and_cleans_up(tmp_path: Path):
     # Partial job directory was cleaned up
     assert list(tmp_path.iterdir()) == []
 
+
+def test_native_file_picker_and_fs_browser_endpoints(tmp_path: Path):
+    sample_video = tmp_path / "episode01.mp4"
+    sample_video.write_bytes(b"video-data")
+    (tmp_path / "notes.txt").write_text("ignored", encoding="utf-8")
+    (tmp_path / "._episode01.mp4").write_bytes(b"appledouble")
+    sub_dir = tmp_path / "season1"
+    sub_dir.mkdir()
+
+    app = create_app(upload_root=tmp_path / "uploads")
+    client = TestClient(app)
+
+    # Native picker returns chosen file info
+    with patch("subgen.web.app._open_native_file_dialog", return_value=str(sample_video)):
+        res = client.post("/api/pick-file")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["cancelled"] is False
+    assert data["name"] == "episode01.mp4"
+    assert data["size"] == len(b"video-data")
+
+    # Native picker handles user cancellation cleanly
+    with patch("subgen.web.app._open_native_file_dialog", return_value=None):
+        cancel_res = client.post("/api/pick-file")
+    assert cancel_res.status_code == 200
+    assert cancel_res.json()["cancelled"] is True
+
+    # Built-in FS roots & directory listing filter out unsupported & AppleDouble files
+    roots_res = client.get("/api/fs/roots")
+    assert roots_res.status_code == 200
+    assert len(roots_res.json()["roots"]) >= 1
+
+    list_res = client.get("/api/fs/list", params={"path": str(tmp_path)})
+    assert list_res.status_code == 200
+    entries = list_res.json()["entries"]
+    names = [e["name"] for e in entries]
+    assert "season1" in names
+    assert "episode01.mp4" in names
+    assert "notes.txt" not in names
+    assert "._episode01.mp4" not in names
+
+
