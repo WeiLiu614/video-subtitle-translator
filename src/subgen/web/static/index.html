@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SubGen · 中文字幕生成器</title>
-  <link rel="stylesheet" href="/static/style.css?v=3" />
+  <link rel="stylesheet" href="/static/style.css?v=4" />
 </head>
 <body>
   <header class="topbar">
@@ -35,7 +35,7 @@
           <div class="local-picker-box">
             <div class="dropzone-icon">📂</div>
             <p class="dropzone-title">直接选取电脑或外接硬盘上的视频 / 音频 / .srt</p>
-            <p class="dropzone-hint">不复制大文件、不占额外空间 · 生成的 .zh.srt 直接保存在原视频同目录</p>
+            <p class="dropzone-hint">不复制大文件、不占额外空间 · 默认生成的 .bilingual.srt（双语字幕）直接保存在原视频同目录</p>
             <div class="picker-btn-row">
               <button id="btn-pick-native" type="button" class="btn primary">🖥️ 打开系统文件选择器</button>
               <button id="btn-browse-fs" type="button" class="btn secondary">🗂️ 在网页中浏览文件夹</button>
@@ -135,8 +135,8 @@
 
           <div class="checkbox-row">
             <label class="checkbox">
-              <input id="bilingual" type="checkbox" />
-              <span>默认输出双语字幕（中文 + 原文）</span>
+              <input id="bilingual" type="checkbox" checked />
+              <span>默认保存双语字幕（简体中文 + 原文）</span>
             </label>
             <label class="checkbox">
               <input id="save-source" type="checkbox" />
@@ -146,7 +146,7 @@
         </details>
 
         <div class="actions">
-          <button id="start-btn" type="submit" class="btn primary">开始生成简体中文字幕</button>
+          <button id="start-btn" type="submit" class="btn primary">开始生成双语字幕</button>
           <span id="form-error" class="error-text"></span>
         </div>
       </form>
@@ -189,8 +189,8 @@
           <p id="workspace-meta" class="muted"></p>
         </div>
         <div class="download-group">
-          <button id="btn-dl-zh" class="btn primary" type="button">⬇ 下载简体中文 .srt</button>
-          <button id="btn-dl-bilingual" class="btn secondary" type="button">⬇ 下载双语 .srt</button>
+          <button id="btn-dl-bilingual" class="btn primary" type="button">⬇ 下载双语 .srt</button>
+          <button id="btn-dl-zh" class="btn secondary" type="button">⬇ 下载简体中文 .srt</button>
           <button id="btn-dl-source" class="btn ghost" type="button">⬇ 下载原文 .srt</button>
         </div>
       </div>
@@ -205,8 +205,8 @@
             <label class="inline-select">
               <span>预览字幕轨道：</span>
               <select id="track-mode">
-                <option value="translated" selected>简体中文</option>
-                <option value="bilingual">双语（中 + 原文）</option>
+                <option value="bilingual" selected>双语（中 + 原文）</option>
+                <option value="translated">仅简体中文</option>
                 <option value="source">仅原文</option>
                 <option value="off">关闭字幕</option>
               </select>
@@ -250,6 +250,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

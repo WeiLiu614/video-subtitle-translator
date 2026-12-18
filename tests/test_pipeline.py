@@ -90,11 +90,14 @@ def test_pipeline_with_synthetic_mp4(tmp_path: Path):
     assert result.detected_language == "ja"
     out_srt = Path(result.output_srt_path)
     assert out_srt.exists()
-    assert out_srt.name == "demo.zh.srt"
+    assert out_srt.name == "demo.bilingual.srt"
     assert result.source_srt_path and Path(result.source_srt_path).exists()
 
     parsed = read_srt(out_srt)
-    assert [p.source_text for p in parsed] == ["你好，世界！", "请多多关照。"]
+    assert [p.source_text for p in parsed] == [
+        "你好，世界！\nこんにちは、世界！",
+        "请多多关照。\nよろしくお願いします。",
+    ]
     assert events[-1].stage == "completed"
     assert events[-1].progress == 100.0
 
@@ -103,9 +106,20 @@ def test_pipeline_direct_srt_translation(tmp_path: Path):
     src_srt = tmp_path / "talk.en.srt"
     src_srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nHello world\n", encoding="utf-8")
 
+    # Default: bilingual output
     result = run_pipeline(
         src_srt,
         llm_client=MockLLMClient(),
     )
     assert result.detected_language == "en"
-    assert Path(result.output_srt_path).read_text(encoding="utf-8").strip().endswith("你好世界")
+    assert Path(result.output_srt_path).name == "talk.en.bilingual.srt"
+    assert Path(result.output_srt_path).read_text(encoding="utf-8").strip().endswith("你好世界\nHello world")
+
+    # Chinese-only mode when bilingual=False
+    zh_result = run_pipeline(
+        src_srt,
+        config=PipelineConfig(bilingual=False),
+        llm_client=MockLLMClient(),
+    )
+    assert Path(zh_result.output_srt_path).name == "talk.en.zh.srt"
+    assert Path(zh_result.output_srt_path).read_text(encoding="utf-8").strip().endswith("你好世界")

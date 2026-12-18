@@ -210,6 +210,7 @@ class JobRecord:
     filename: str
     input_path: Path
     output_srt_path: Path | None = None
+    bilingual: bool = True
     status: Literal["queued", "running", "completed", "error"] = "queued"
     stage: str = "preparing"
     progress: float = 0.0
@@ -425,7 +426,7 @@ def create_app(upload_root: Path | None = None) -> FastAPI:
         api_base_url: str = Form(default=""),
         context_prompt: str = Form(default=""),
         batch_size: int = Form(default=30),
-        bilingual: bool = Form(default=False),
+        bilingual: bool = Form(default=True),
         save_source_srt: bool = Form(default=False),
     ) -> dict[str, Any]:
         job_id = uuid.uuid4().hex[:12]
@@ -482,6 +483,7 @@ def create_app(upload_root: Path | None = None) -> FastAPI:
             filename=display_name,
             input_path=input_path,
             output_srt_path=output_srt,
+            bilingual=cfg.bilingual,
         )
         jobs[job_id] = record
 
@@ -567,7 +569,8 @@ def create_app(upload_root: Path | None = None) -> FastAPI:
                     updated_list.append(seg)
             record.segments = updated_list
             if record.output_srt_path is not None:
-                write_srt(record.segments, record.output_srt_path, mode="translated")
+                srt_mode: Literal["translated", "bilingual"] = "bilingual" if record.bilingual else "translated"
+                write_srt(record.segments, record.output_srt_path, mode=srt_mode)
 
         return {"updated": len(updates), "total": len(record.segments)}
 
@@ -582,7 +585,7 @@ def create_app(upload_root: Path | None = None) -> FastAPI:
     @app.get("/api/jobs/{job_id}/subtitles.vtt", response_class=PlainTextResponse)
     def get_job_vtt(
         job_id: str,
-        mode: Literal["translated", "bilingual", "source"] = Query(default="translated"),
+        mode: Literal["translated", "bilingual", "source"] = Query(default="bilingual"),
     ) -> PlainTextResponse:
         record = jobs.get(job_id)
         if record is None:
@@ -594,7 +597,7 @@ def create_app(upload_root: Path | None = None) -> FastAPI:
     @app.get("/api/jobs/{job_id}/download", response_class=PlainTextResponse)
     def download_job_srt(
         job_id: str,
-        mode: Literal["translated", "bilingual", "source"] = Query(default="translated"),
+        mode: Literal["translated", "bilingual", "source"] = Query(default="bilingual"),
     ) -> PlainTextResponse:
         record = jobs.get(job_id)
         if record is None:

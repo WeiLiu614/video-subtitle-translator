@@ -61,7 +61,7 @@ class PipelineConfig(BaseModel):
     context_window: int = Field(default=5, ge=0, le=20)
     context_prompt: str = ""
     save_source_srt: bool = False
-    bilingual: bool = False
+    bilingual: bool = True
     max_segment_duration: float = Field(default=7.0, gt=0)
     max_segment_chars_ja: int = Field(default=28, gt=0)
     max_segment_chars_en: int = Field(default=84, gt=0)

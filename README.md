@@ -155,7 +155,7 @@ subgen generate video.mp4 --translator openai --base-url https://api.deepseek.co
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
-| `-o, --output PATH` | `<stem>.zh.srt` | Output `.srt` file path |
+| `-o, --output PATH` | `<stem>.bilingual.srt` | Output `.srt` file path (`<stem>.zh.srt` when `--zh-only` is passed) |
 | `-l, --lang` | `auto` | Source language: `auto`, `ja`, or `en` |
 | `--asr` | `auto` | Local Whisper backend: `auto`, `mlx`, `faster-whisper`, or `openvino` |
 | `--whisper-model` | `auto` | `auto` (hardware-selected), model alias (`large-v3-turbo`, `large-v3`, `large-v3-turbo-int4`, `medium`, etc.), or Hugging Face repo |
@@ -166,7 +166,7 @@ subgen generate video.mp4 --translator openai --base-url https://api.deepseek.co
 | `--batch-size` | `30` | Number of subtitle cues translated per LLM request (`1–100`) |
 | `--context TEXT` | `""` | Optional video topic, tone, or proper-noun glossary |
 | `--save-source` | `false` | Also write the transcribed source-language `.srt` |
-| `--bilingual` | `false` | Write Chinese + original text together in the output `.srt` |
+| `--bilingual / --zh-only` | `true` (`--bilingual`) | Save bilingual subtitles (Simplified Chinese + original) by default; pass `--zh-only` for Chinese only |
 
 ### Local Web UI
 

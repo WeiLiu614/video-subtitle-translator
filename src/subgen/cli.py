@@ -40,7 +40,7 @@ def main() -> None:
 
 @main.command("generate")
 @click.argument("input_path", type=click.Path(exists=True, dir_okay=False, path_type=Path))
-@click.option("-o", "--output", "output_path", type=click.Path(path_type=Path), default=None, help="Output .srt file path (default: <name>.zh.srt).")
+@click.option("-o", "--output", "output_path", type=click.Path(path_type=Path), default=None, help="Output .srt file path (default: <name>.bilingual.srt, or <name>.zh.srt with --zh-only).")
 @click.option("-l", "--lang", "source_lang", type=click.Choice(["auto", "ja", "en"]), default="auto", show_default=True, help="Source audio language.")
 @click.option("--asr", "asr_backend", type=click.Choice(["auto", "mlx", "faster-whisper", "openvino"]), default=None, help="Local Whisper backend (default: auto-detected from OS & GPU).")
 @click.option("--whisper-model", default=None, help="Whisper model alias, Hugging Face repo, or 'auto' (hardware-selected default).")
@@ -51,7 +51,7 @@ def main() -> None:
 @click.option("--batch-size", default=30, show_default=True, type=click.IntRange(1, 100), help="Subtitle cues translated per LLM batch.")
 @click.option("--context", "context_prompt", default="", help="Optional video topic, tone, or proper-noun glossary to guide translation.")
 @click.option("--save-source", is_flag=True, default=False, help="Also save the original transcribed Japanese/English .srt file.")
-@click.option("--bilingual", is_flag=True, default=False, help="Include both Simplified Chinese and original text in the output .srt.")
+@click.option("--bilingual/--zh-only", "bilingual", default=True, show_default=True, help="Save bilingual subtitles (Simplified Chinese + original) by default, or use --zh-only for Chinese only.")
 def generate_cmd(
     input_path: Path,
     output_path: Path | None,
