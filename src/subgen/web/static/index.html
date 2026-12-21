@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SubGen · 中文字幕生成器</title>
-  <link rel="stylesheet" href="/static/style.css?v=4" />
+  <link rel="stylesheet" href="/static/style.css?v=5" />
 </head>
 <body>
   <header class="topbar">
@@ -99,7 +99,7 @@
             <span>翻译 LLM 服务</span>
             <select id="translator">
               <option value="openai" selected>OpenAI (默认 gpt-6-luna) / 兼容接口 (DeepSeek / Ollama)</option>
-              <option value="gemini">Google Gemini (默认 gemini-4-hydrogen)</option>
+              <option value="gemini">Google Gemini (默认 gemini-helium)</option>
             </select>
           </label>
         </div>
@@ -109,7 +109,7 @@
           <div class="settings-grid" style="margin-top: 12px;">
             <label class="field">
               <span>LLM 模型名称（留空使用默认）</span>
-              <input id="translation-model" type="text" placeholder="gpt-6-luna / gemini-4-hydrogen / deepseek-flash" />
+              <input id="translation-model" type="text" placeholder="gpt-6-luna / gemini-helium / deepseek-flash" />
             </label>
 
             <label class="field">
@@ -250,6 +250,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

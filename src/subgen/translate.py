@@ -51,8 +51,9 @@ class GeminiLLMClient:
             "response_mime_type": "application/json",
             "temperature": 0.2,
         }
-        # Keep thinking latency & output token cost low on Gemini 4 models for subtitle batches.
-        if self.model.lower().startswith("gemini-4") and hasattr(self._types, "ThinkingConfig"):
+        # Keep thinking latency & output token cost low on Gemini 4 / Gemini Helium models for subtitle batches.
+        model_lower = self.model.lower()
+        if (model_lower.startswith("gemini-4") or "helium" in model_lower) and hasattr(self._types, "ThinkingConfig"):
             config_kwargs["thinking_config"] = self._types.ThinkingConfig(thinking_level="LOW")
 
         try:

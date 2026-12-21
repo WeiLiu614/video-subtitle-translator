@@ -130,23 +130,24 @@ def test_openai_client_falls_back_when_temperature_unsupported():
     assert "temperature" not in calls[1]
 
 
-def test_gemini_client_sets_low_thinking_for_gemini4():
+def test_gemini_client_sets_low_thinking_for_gemini4_and_helium():
     from types import SimpleNamespace
     from subgen.translate import GeminiLLMClient
 
-    captured: list[dict] = []
+    for model_id in ("gemini-helium", "gemini-4-hydrogen"):
+        captured: list[dict] = []
 
-    def fake_generate_content(**kwargs):
-        captured.append(dict(kwargs))
-        return SimpleNamespace(text='{"translations": [{"id": 1, "text": "你好"}]}')
+        def fake_generate_content(**kwargs):
+            captured.append(dict(kwargs))
+            return SimpleNamespace(text='{"translations": [{"id": 1, "text": "你好"}]}')
 
-    client = GeminiLLMClient(api_key="test-key", model="gemini-4-hydrogen")
-    client._client = SimpleNamespace(models=SimpleNamespace(generate_content=fake_generate_content))
+        client = GeminiLLMClient(api_key="test-key", model=model_id)
+        client._client = SimpleNamespace(models=SimpleNamespace(generate_content=fake_generate_content))
 
-    result = client.complete_json("sys", "user")
-    assert '"你好"' in result
-    assert captured[0]["model"] == "gemini-4-hydrogen"
-    assert captured[0]["config"].thinking_config is not None
-    assert str(captured[0]["config"].thinking_config.thinking_level).endswith("LOW")
+        result = client.complete_json("sys", "user")
+        assert '"你好"' in result
+        assert captured[0]["model"] == model_id
+        assert captured[0]["config"].thinking_config is not None
+        assert str(captured[0]["config"].thinking_config.thinking_level).endswith("LOW")
 
 
