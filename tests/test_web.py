@@ -153,3 +153,57 @@ def test_native_file_picker_and_fs_browser_endpoints(tmp_path: Path):
     assert "._episode01.mp4" not in names
 
 
+def test_job_list_detail_and_sse_latest_only_reconnect(tmp_path: Path):
+    from subgen.models import ProgressEvent
+
+    app = create_app(upload_root=tmp_path)
+    client = TestClient(app)
+
+    def fake_run_pipeline(input_path, output_path=None, config=None, on_event=None, **kwargs):
+        if on_event:
+            on_event(ProgressEvent(stage="transcribing", progress=25.0, message="Whisper 25%", detail={"stage_progress": 25.0}))
+            on_event(ProgressEvent(stage="transcribing", progress=45.0, message="Whisper 75%", detail={"stage_progress": 75.0}))
+            on_event(ProgressEvent(stage="completed", progress=100.0, message="Done!", detail={"stage_progress": 100.0}))
+        segs = [SubtitleSegment(index=1, start=0.0, end=1.0, source_text="Hi", translated_text="嗨")]
+        out = Path(output_path) if output_path else Path(input_path).with_suffix(".bilingual.srt")
+        write_srt(segs, out, mode="bilingual")
+        return PipelineResult(
+            input_path=str(input_path),
+            output_srt_path=str(out),
+            detected_language="en",
+            segments=segs,
+            duration=1.0,
+        )
+
+    with patch("subgen.web.app.run_pipeline", side_effect=fake_run_pipeline):
+        upload_res = client.post(
+            "/api/jobs",
+            files={"file": ("clip.srt", b"1\n00:00:00,000 --> 00:00:01,000\nHi\n", "text/plain")},
+        )
+        job_id = upload_res.json()["job_id"]
+        for _ in range(30):
+            job = client.get(f"/api/jobs/{job_id}").json()
+            if job["status"] == "completed":
+                break
+            time.sleep(0.05)
+
+        assert job["detail"]["stage_progress"] == 100.0
+
+        # GET /api/jobs lists active/recent jobs without segments payload
+        list_res = client.get("/api/jobs")
+        assert list_res.status_code == 200
+        jobs_list = list_res.json()["jobs"]
+        assert len(jobs_list) == 1
+        assert jobs_list[0]["job_id"] == job_id
+        assert "segments" not in jobs_list[0]
+        assert jobs_list[0]["segment_count"] == 1
+
+        # Reconnecting with latest_only=true skips historical events and emits only latest + done
+        sse_res = client.get(f"/api/jobs/{job_id}/events", params={"latest_only": "true"})
+        assert sse_res.status_code == 200
+        assert "Whisper 25%" not in sse_res.text
+        assert "Done!" in sse_res.text
+        assert "event: done" in sse_res.text
+
+
+

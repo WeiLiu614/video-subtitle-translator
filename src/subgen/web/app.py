@@ -11,6 +11,7 @@ import platform
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -215,9 +216,11 @@ class JobRecord:
     stage: str = "preparing"
     progress: float = 0.0
     message: str = "Queued..."
+    detail: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
     detected_language: str | None = None
     duration: float | None = None
+    created_at: float = field(default_factory=time.time)
     segments: list[SubtitleSegment] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -231,7 +234,24 @@ class JobRecord:
             self.stage = event.stage
             self.progress = event.progress
             self.message = event.message
+            self.detail = dict(event.detail)
             self.events.append(event.model_dump())
+
+    def to_list_item(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "job_id": self.job_id,
+                "filename": self.filename,
+                "status": self.status,
+                "stage": self.stage,
+                "progress": self.progress,
+                "message": self.message,
+                "detail": dict(self.detail),
+                "error": self.error,
+                "detected_language": self.detected_language,
+                "created_at": self.created_at,
+                "segment_count": len(self.segments),
+            }
 
     def to_summary(self) -> dict[str, Any]:
         with self.lock:
@@ -242,9 +262,11 @@ class JobRecord:
                 "stage": self.stage,
                 "progress": self.progress,
                 "message": self.message,
+                "detail": dict(self.detail),
                 "error": self.error,
                 "detected_language": self.detected_language,
                 "duration": self.duration,
+                "created_at": self.created_at,
                 "output_srt_path": str(self.output_srt_path) if self.output_srt_path else None,
                 "media_available": self.is_media and self.input_path.exists(),
                 "segments": [s.model_dump(exclude={"words"}) for s in self.segments],
@@ -524,6 +546,12 @@ def create_app(upload_root: Path | None = None) -> FastAPI:
             "status": record.status,
         }
 
+    @app.get("/api/jobs")
+    def list_jobs() -> dict[str, Any]:
+        items = [rec.to_list_item() for rec in jobs.values()]
+        items.sort(key=lambda item: item["created_at"], reverse=True)
+        return {"jobs": items}
+
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str) -> dict[str, Any]:
         record = jobs.get(job_id)
@@ -532,26 +560,45 @@ def create_app(upload_root: Path | None = None) -> FastAPI:
         return record.to_summary()
 
     @app.get("/api/jobs/{job_id}/events")
-    async def stream_job_events(job_id: str) -> StreamingResponse:
+    async def stream_job_events(
+        job_id: str,
+        latest_only: bool = Query(default=False),
+    ) -> StreamingResponse:
         record = jobs.get(job_id)
         if record is None:
             raise HTTPException(status_code=404, detail="Job not found.")
 
         async def event_generator():
-            sent = 0
+            with record.lock:
+                sent = max(0, len(record.events) - 1) if latest_only else 0
+            idle_ticks = 0
             while True:
                 with record.lock:
                     pending = list(record.events[sent:])
                     status = record.status
-                for evt in pending:
-                    sent += 1
-                    yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
-                if status in ("completed", "error") and sent >= len(record.events):
+                    total_events = len(record.events)
+                if pending:
+                    idle_ticks = 0
+                    for evt in pending:
+                        sent += 1
+                        yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
+                if status in ("completed", "error") and sent >= total_events:
                     yield f"event: done\ndata: {json.dumps({'status': status})}\n\n"
                     break
+                idle_ticks += 1
+                if idle_ticks >= 60:  # ~15s keepalive comment for sleep/wake & proxy resilience
+                    idle_ticks = 0
+                    yield ": keepalive\n\n"
                 await asyncio.sleep(0.25)
 
-        return StreamingResponse(event_generator(), media_type="text/event-stream")
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @app.put("/api/jobs/{job_id}/segments")
     def update_segments(job_id: str, payload: SegmentsUpdatePayload) -> dict[str, Any]:

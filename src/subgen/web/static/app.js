@@ -1,3 +1,5 @@
+const ACTIVE_JOB_STORAGE_KEY = "subgen_active_job_id";
+
 const state = {
   inputMode: "local",
   selectedFile: null,
@@ -6,9 +8,14 @@ const state = {
   fsParentPath: null,
   fsEntries: [],
   currentJobId: null,
+  activeJobRunning: false,
   segments: [],
   mediaAvailable: false,
   eventSource: null,
+  reconnectTimer: null,
+  fallbackPollTimer: null,
+  reconnectAttempt: 0,
+  syncInFlight: false,
   saveTimer: null,
   pendingEdits: new Map(),
 };
@@ -429,10 +436,8 @@ els.form.addEventListener("submit", async (e) => {
   els.jobTitle.textContent = "正在提交任务…";
   updateProgressUI("preparing", 2, "正在准备文件…");
 
-  if (state.eventSource) {
-    state.eventSource.close();
-    state.eventSource = null;
-  }
+  stopJobTracking();
+  state.activeJobRunning = true;
 
   try {
     const res = await fetch("/api/jobs", { method: "POST", body: formData });
@@ -448,44 +453,208 @@ els.form.addEventListener("submit", async (e) => {
     }
 
     state.currentJobId = data.job_id;
+    state.reconnectAttempt = 0;
+    try {
+      localStorage.setItem(ACTIVE_JOB_STORAGE_KEY, data.job_id);
+    } catch {}
     els.jobTitle.textContent = `正在处理：${data.filename}`;
-    subscribeToJob(data.job_id);
+    subscribeToJob(data.job_id, { latestOnly: false });
   } catch (err) {
+    state.activeJobRunning = false;
     els.startBtn.disabled = false;
     els.formError.textContent = err.message;
     els.progressCard.classList.add("hidden");
   }
 });
 
-function subscribeToJob(jobId) {
-  const es = new EventSource(`/api/jobs/${jobId}/events`);
+function stopJobTracking() {
+  if (state.eventSource) {
+    state.eventSource.close();
+    state.eventSource = null;
+  }
+  if (state.reconnectTimer) {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+  }
+  if (state.fallbackPollTimer) {
+    clearInterval(state.fallbackPollTimer);
+    state.fallbackPollTimer = null;
+  }
+}
+
+function startFallbackPoll(jobId) {
+  if (state.fallbackPollTimer) return;
+  state.fallbackPollTimer = setInterval(() => {
+    if (!state.activeJobRunning || state.currentJobId !== jobId) {
+      clearInterval(state.fallbackPollTimer);
+      state.fallbackPollTimer = null;
+      return;
+    }
+    syncJobState(jobId, { autoAttachStream: false });
+  }, 5000);
+}
+
+function scheduleReconnect(jobId) {
+  if (!state.activeJobRunning || state.currentJobId !== jobId) return;
+  if (state.reconnectTimer) return;
+  const delayMs = Math.min(5000, 1000 * Math.pow(2, state.reconnectAttempt));
+  state.reconnectAttempt = Math.min(state.reconnectAttempt + 1, 4);
+  state.reconnectTimer = setTimeout(() => {
+    state.reconnectTimer = null;
+    if (state.activeJobRunning && state.currentJobId === jobId) {
+      subscribeToJob(jobId, { latestOnly: true });
+    }
+  }, delayMs);
+}
+
+async function syncJobState(jobId, { autoAttachStream = true } = {}) {
+  if (!jobId || state.syncInFlight) return;
+  state.syncInFlight = true;
+  try {
+    const res = await fetch(`/api/jobs/${jobId}`, { cache: "no-store" });
+    if (res.status === 404) {
+      if (state.currentJobId === jobId) {
+        state.activeJobRunning = false;
+        stopJobTracking();
+        els.startBtn.disabled = false;
+      }
+      try {
+        if (localStorage.getItem(ACTIVE_JOB_STORAGE_KEY) === jobId) {
+          localStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
+        }
+      } catch {}
+      return;
+    }
+    if (!res.ok) return;
+
+    const job = await res.json();
+    if (state.currentJobId && state.currentJobId !== jobId) return;
+
+    state.currentJobId = job.job_id;
+    els.progressCard.classList.remove("hidden");
+    els.jobTitle.textContent =
+      job.status === "completed" ? `已完成：${job.filename}` : `正在处理：${job.filename}`;
+    updateProgressUI(job.stage, job.progress, job.message, job.detail || {});
+
+    if (job.status === "completed") {
+      state.activeJobRunning = false;
+      stopJobTracking();
+      els.startBtn.disabled = false;
+      renderWorkspace(job);
+    } else if (job.status === "error") {
+      state.activeJobRunning = false;
+      stopJobTracking();
+      els.startBtn.disabled = false;
+      els.formError.textContent = job.error || "生成失败，请检查配置或 API Key。";
+      try {
+        localStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
+      } catch {}
+    } else {
+      state.activeJobRunning = true;
+      els.startBtn.disabled = true;
+      if (
+        autoAttachStream &&
+        (!state.eventSource || state.eventSource.readyState === EventSource.CLOSED)
+      ) {
+        subscribeToJob(jobId, { latestOnly: true });
+      }
+    }
+  } catch {
+    // Transient network error right after OS wake; fallback poll & reconnect timer will retry.
+  } finally {
+    state.syncInFlight = false;
+  }
+}
+
+function subscribeToJob(jobId, { latestOnly = false } = {}) {
+  if (state.eventSource) {
+    state.eventSource.close();
+    state.eventSource = null;
+  }
+  if (state.reconnectTimer) {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+  }
+
+  const query = latestOnly ? "?latest_only=true" : "";
+  const es = new EventSource(`/api/jobs/${jobId}/events${query}`);
   state.eventSource = es;
 
-  es.onmessage = (evt) => {
-    const payload = JSON.parse(evt.data);
-    updateProgressUI(payload.stage, payload.progress, payload.message, payload.detail || {});
+  es.onopen = () => {
+    state.reconnectAttempt = 0;
+    if (state.fallbackPollTimer) {
+      clearInterval(state.fallbackPollTimer);
+      state.fallbackPollTimer = null;
+    }
   };
 
-  es.addEventListener("done", async (evt) => {
-    es.close();
-    state.eventSource = null;
-    els.startBtn.disabled = false;
+  es.onmessage = (evt) => {
+    try {
+      const payload = JSON.parse(evt.data);
+      updateProgressUI(payload.stage, payload.progress, payload.message, payload.detail || {});
+    } catch {}
+  };
 
-    const info = JSON.parse(evt.data);
-    const res = await fetch(`/api/jobs/${jobId}`);
-    const job = await res.json();
-
-    if (info.status === "completed") {
-      renderWorkspace(job);
-    } else {
-      els.formError.textContent = job.error || "生成失败，请检查配置或 API Key。";
-    }
+  es.addEventListener("done", () => {
+    stopJobTracking();
+    syncJobState(jobId, { autoAttachStream: false });
   });
 
   es.onerror = () => {
+    // Browser / OS sleep dropped the SSE socket: resync immediately and reconnect automatically.
     es.close();
-    els.startBtn.disabled = false;
+    if (state.eventSource === es) {
+      state.eventSource = null;
+    }
+    if (!state.activeJobRunning || state.currentJobId !== jobId) return;
+    syncJobState(jobId, { autoAttachStream: false });
+    startFallbackPoll(jobId);
+    scheduleReconnect(jobId);
   };
+}
+
+function handleWakeSync() {
+  if (!state.currentJobId) return;
+  if (state.activeJobRunning || els.workspaceCard.classList.contains("hidden")) {
+    syncJobState(state.currentJobId, { autoAttachStream: true });
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    handleWakeSync();
+  }
+});
+window.addEventListener("focus", handleWakeSync);
+window.addEventListener("online", handleWakeSync);
+
+async function restoreExistingJob() {
+  let targetJobId = null;
+  try {
+    targetJobId = localStorage.getItem(ACTIVE_JOB_STORAGE_KEY);
+  } catch {}
+
+  try {
+    const res = await fetch("/api/jobs", { cache: "no-store" });
+    if (res.ok) {
+      const data = await res.json();
+      const jobsList = data.jobs || [];
+      const running = jobsList.find((j) => j.status === "running" || j.status === "queued");
+      if (running) {
+        targetJobId = running.job_id;
+      } else if (targetJobId && !jobsList.some((j) => j.job_id === targetJobId)) {
+        targetJobId = null;
+        try {
+          localStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
+        } catch {}
+      }
+    }
+  } catch {}
+
+  if (targetJobId) {
+    state.currentJobId = targetJobId;
+    await syncJobState(targetJobId, { autoAttachStream: true });
+  }
 }
 
 function reloadVideoTrack() {
@@ -644,3 +813,4 @@ els.btnDlBilingual.addEventListener("click", () => triggerDownload("bilingual"))
 els.btnDlSource.addEventListener("click", () => triggerDownload("source"));
 
 loadStatus();
+restoreExistingJob();
