@@ -179,10 +179,34 @@ subgen web
 Opens at `http://127.0.0.1:8000` (options: `--host`, `--port`, `--no-open`).
 
 What you can do in the Web UI:
-1. **Upload or Reference Local Files**: Drag and drop video/audio/`.srt` files, or switch to **Local File Path** mode for multi-GB videos so nothing has to be uploaded or duplicated.
-2. **Watch Real-Time Progress**: Live progress bar and stage indicators (`Extract → Transcribe → Translate → Write SRT`) streamed via Server-Sent Events (SSE).
-3. **Preview & Edit Inline**: Watch the video in the built-in HTML5 player with live WebVTT Chinese/bilingual subtitles, click any cue timestamp to seek, search cues, and edit Chinese translations inline with automatic sync.
-4. **Download**: Export Simplified Chinese (`.zh.srt`), Bilingual (`.bilingual.srt`), or Original source `.srt` with one click.
+1. **Pick Local Files Without Copying**: Use the native OS file picker (macOS Finder / Windows Explorer) or the built-in folder browser to select videos directly — zero extra disk copies, and `.bilingual.srt` is saved right next to the original video.
+2. **Watch Real-Time Progress**: Live overall + Whisper/LLM stage progress bars streamed via Server-Sent Events (SSE), with automatic reconnect and state restore after laptop sleep/wake or page refresh.
+3. **Preview & Edit Inline**: Watch the video in the built-in HTML5 player with live WebVTT bilingual/Chinese subtitles, click any cue timestamp to seek, search cues, and edit translations inline with automatic sync.
+4. **Download**: Export Bilingual (`.bilingual.srt`), Simplified Chinese (`.zh.srt`), or Original source `.srt` with one click.
+
+### Auto-Start on Boot (macOS & Windows)
+
+One-click scripts in `scripts/autostart/` register SubGen Web UI to start automatically in the background after login (no admin rights required, and safely waits if your project is stored on an external drive):
+
+**macOS (`launchd` LaunchAgent — auto-starts on login and when an external drive mounts):**
+```bash
+# Install & start now (optional: --host 127.0.0.1 --port 8000)
+bash scripts/autostart/install_macos.sh
+
+# Stop & uninstall
+bash scripts/autostart/uninstall_macos.sh
+```
+Logs: `~/Library/Logs/subgen-webui.log` and `~/Library/Logs/subgen-webui.err.log`.
+
+**Windows (User-level Scheduled Task — runs hidden at logon):**
+```powershell
+# Install & start now (optional: -BindHost 127.0.0.1 -Port 8000)
+powershell -ExecutionPolicy Bypass -File .\scripts\autostart\install_windows.ps1
+
+# Stop & uninstall
+powershell -ExecutionPolicy Bypass -File .\scripts\autostart\uninstall_windows.ps1
+```
+Logs: `%LOCALAPPDATA%\SubGen\subgen-webui.log`.
 
 ---
 
@@ -236,6 +260,7 @@ When `--asr auto` and `--whisper-model auto` (the defaults) are used, SubGen ins
 ## Project Structure
 
 ```text
+scripts/autostart/   # One-click macOS (launchd) & Windows (Task Scheduler) auto-start scripts
 src/subgen/
 ├── audio.py         # FFmpeg discovery, duration probing, 16kHz mono WAV extraction
 ├── cli.py           # Click + Rich CLI (`generate`, `web`, `doctor`)
